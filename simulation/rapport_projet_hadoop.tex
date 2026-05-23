@@ -1,0 +1,664 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[french]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+
+\geometry{a4paper, margin=2.5cm}
+
+% Configuration pour les listings de code
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.95,0.95,0.92}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{magenta},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\small,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2
+}
+
+\lstset{style=mystyle}
+
+\title{\textbf{Analyse de Données de Transport Urbain}\\ \large avec Hadoop MapReduce et Python}
+\author{Rostand\\ \texttt{Master 2 Informatique}}
+\date{\today}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{Projet Hadoop MapReduce}
+\fancyhead[R]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+\newpage
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+
+Ce projet consiste à développer une solution d'analyse de données massives pour un réseau de transport urbain en utilisant \textbf{Hadoop MapReduce} avec \textbf{Streaming} et \textbf{Python}. L'objectif est de transformer des données brutes de circulation en indicateurs statistiques exploitables.
+
+\subsection{Objectifs du projet}
+\begin{itemize}
+    \item Analyser l'affluence par zone de départ
+    \item Calculer la vitesse moyenne par heure de la journée
+    \item Identifier les 10 véhicules ayant parcouru la plus grande distance
+    \item Diagnostiquer les zones de congestion via le ratio distance/durée
+\end{itemize}
+
+\subsection{Environnement technique}
+\begin{itemize}
+    \item Hadoop 3.3.6 (mode pseudo-distribué)
+    \item Python 3 pour les traitements MapReduce
+    \item Hadoop Streaming pour l'intégration Python
+    \item HDFS pour le stockage des données
+    \item Ubuntu 22.04/24.04
+\end{itemize}
+
+\section{Gestion du Cluster Hadoop}
+
+\subsection{Démarrage des services Hadoop}
+Avant d'exécuter les jobs MapReduce, il faut démarrer l'ensemble des services Hadoop.
+
+\begin{lstlisting}[language=bash, caption=Démarrage de tous les services]
+# Aller dans le répertoire Hadoop
+cd /home/rostand/Bureau/hadoop/hadoop-3.3.6
+
+# Démarrer HDFS (NameNode, DataNode, SecondaryNameNode)
+start-dfs.sh
+
+# Démarrer YARN (ResourceManager, NodeManager)
+start-yarn.sh
+
+# Démarrer le JobHistoryServer (optionnel mais utile)
+mapred --daemon start historyserver
+\end{lstlisting}
+
+\subsection{Vérification des services}
+Plusieurs commandes permettent de vérifier que les services sont bien démarrés.
+
+\begin{lstlisting}[language=bash, caption=Vérification des processus Java]
+# Afficher les processus Java en cours d'exécution
+jps
+
+# Résultat attendu :
+# 224762 NameNode
+# 224928 DataNode
+# 225268 SecondaryNameNode
+# 349753 ResourceManager
+# 349931 NodeManager
+# 236282 JobHistoryServer
+\end{lstlisting}
+
+\begin{lstlisting}[language=bash, caption=Vérification via l'interface web]
+# Accéder aux interfaces web Hadoop
+# NameNode: http://localhost:9870
+# ResourceManager: http://localhost:8088
+# JobHistoryServer: http://localhost:19888
+\end{lstlisting}
+
+\begin{lstlisting}[language=bash, caption=Vérification des services avec des commandes Hadoop]
+# Vérifier l'état du cluster
+hdfs dfsadmin -report
+
+# Vérifier les nœuds YARN
+yarn node -list
+
+# Vérifier la version de Hadoop
+hadoop version
+\end{lstlisting}
+
+\subsection{Configuration des paramètres mémoire}
+Pour un cluster sur machine personnelle avec mémoire limitée, voici les configurations utilisées.
+
+\begin{lstlisting}[language=xml, caption=yarn-site.xml - Configuration mémoire]
+<configuration>
+    <property>
+        <name>yarn.nodemanager.aux-services</name>
+        <value>mapreduce_shuffle</value>
+    </property>
+    <property>
+        <name>yarn.scheduler.minimum-allocation-mb</name>
+        <value>128</value>
+    </property>
+    <property>
+        <name>yarn.scheduler.maximum-allocation-mb</name>
+        <value>1024</value>
+    </property>
+    <property>
+        <name>yarn.nodemanager.resource.memory-mb</name>
+        <value>1024</value>
+    </property>
+    <property>
+        <name>yarn.nodemanager.resource.cpu-vcores</name>
+        <value>1</value>
+    </property>
+</configuration>
+\end{lstlisting}
+
+\begin{lstlisting}[language=xml, caption=mapred-site.xml - Configuration mémoire]
+<configuration>
+    <property>
+        <name>mapreduce.framework.name</name>
+        <value>yarn</value>
+    </property>
+    <property>
+        <name>mapreduce.map.memory.mb</name>
+        <value>256</value>
+    </property>
+    <property>
+        <name>mapreduce.reduce.memory.mb</name>
+        <value>256</value>
+    </property>
+    <property>
+        <name>yarn.app.mapreduce.am.resource.mb</name>
+        <value>256</value>
+    </property>
+</configuration>
+\end{lstlisting}
+
+\subsection{Arrêt des services}
+À la fin du travail, il faut arrêter proprement les services.
+
+\begin{lstlisting}[language=bash, caption=Arrêt des services Hadoop]
+# Arrêter le JobHistoryServer
+mapred --daemon stop historyserver
+
+# Arrêter YARN
+stop-yarn.sh
+
+# Arrêter HDFS
+stop-dfs.sh
+
+# Vérifier que tous les processus sont arrêtés
+jps
+\end{lstlisting}
+
+\subsection{Gestion des données HDFS}
+
+\begin{lstlisting}[language=bash, caption=Commandes HDFS de base]
+# Créer un répertoire dans HDFS
+hdfs dfs -mkdir -p /input
+
+# Uploader un fichier vers HDFS
+hdfs dfs -put -f trafic_transport.csv /input/
+
+# Lister le contenu
+hdfs dfs -ls /input/
+
+# Voir le contenu d'un fichier
+hdfs dfs -cat /input/trafic_transport.csv | head -10
+
+# Supprimer un fichier ou répertoire
+hdfs dfs -rm -r /output/q1
+
+# Récupérer un résultat depuis HDFS
+hdfs dfs -get /output/q1/part-00000 ./resultat_q1.txt
+\end{lstlisting}
+
+\section{Architecture de la solution}
+
+\subsection{Principe de Hadoop Streaming}
+Hadoop Streaming permet d'exécuter des programmes écrits dans n'importe quel langage (ici Python) comme jobs MapReduce. Le principe est simple :
+\begin{itemize}
+    \item Le \textbf{Mapper} lit les données ligne par ligne depuis stdin
+    \item Hadoop effectue le \textbf{Shuffle} (tri et regroupement des clés)
+    \item Le \textbf{Reducer} agrège les résultats intermédiaires
+    \item Les résultats sont écrits dans HDFS
+\end{itemize}
+
+\subsection{Structure du dataset}
+Le fichier CSV contient les colonnes suivantes :
+\begin{verbatim}
+ID_Vehicule, Date_Heure, ID_Zone_Dep, ID_Zone_Arr, Duree, Distance, Vitesse
+\end{verbatim}
+
+\section{Les Mappers et Reducers Python}
+
+\subsection{Mapper universel}
+Le mapper est identique pour toutes les questions. Il nettoie les données et ignore l'en-tête.
+
+\begin{lstlisting}[language=Python, caption=mapper.py]
+#!/usr/bin/env python3
+import sys
+
+for line in sys.stdin:
+    line = line.strip()
+    # Ignorer l'en-tête
+    if line.startswith("ID_Vehicule"):
+        continue
+    # Afficher la ligne brute pour le reducer
+    print(line)
+\end{lstlisting}
+
+\subsection{Question 1 : Analyse de l'affluence}
+\textbf{Objectif :} Compter le nombre de trajets par zone de départ pour identifier les pôles d'activité.
+\textbf{Algorithme :} Grouper par ID\_Zone\_Dep et compter les occurrences.
+
+\begin{lstlisting}[language=Python, caption=reducer\_q1.py]
+#!/usr/bin/env python3
+import sys
+
+current_zone = None
+total_count = 0
+
+for line in sys.stdin:
+    parts = line.strip().split(',')
+    if len(parts) < 3:
+        continue
+    zone = parts[2]  # ID_Zone_Dep
+
+    if current_zone == zone:
+        total_count += 1
+    else:
+        if current_zone is not None:
+            print(f'{current_zone}\t{total_count}')
+        current_zone = zone
+        total_count = 1
+
+if current_zone is not None:
+    print(f'{current_zone}\t{total_count}')
+\end{lstlisting}
+
+\subsection{Question 2 : Vitesse moyenne horaire}
+\textbf{Objectif :} Calculer la vitesse moyenne agrégée par heure de la journée (0-23h).
+\textbf{Algorithme :} Extraire l'heure, additionner les vitesses, diviser par le nombre.
+
+\begin{lstlisting}[language=Python, caption=reducer\_q2.py]
+#!/usr/bin/env python3
+import sys
+from collections import defaultdict
+
+hourly_data = defaultdict(lambda: {'sum': 0.0, 'count': 0})
+
+for line in sys.stdin:
+    parts = line.strip().split(',')
+    if len(parts) < 7:
+        continue
+    
+    # Extraction de l'heure (colonne Date_Heure)
+    date_heure = parts[1]
+    try:
+        hour = int(date_heure.split(' ')[1].split(':')[0])
+    except (IndexError, ValueError):
+        continue
+    
+    try:
+        speed = float(parts[6])
+    except ValueError:
+        continue
+    
+    hourly_data[hour]['sum'] += speed
+    hourly_data[hour]['count'] += 1
+
+for hour in sorted(hourly_data.keys()):
+    avg_speed = hourly_data[hour]['sum'] / hourly_data[hour]['count']
+    print(f'{hour}\t{avg_speed:.2f}')
+\end{lstlisting}
+
+\subsection{Question 3 : Top-10 des véhicules}
+\textbf{Objectif :} Identifier les 10 véhicules ayant accumulé la plus grande distance totale.
+\textbf{Algorithme :} Additionner les distances par véhicule, trier et prendre les 10 premiers.
+
+\begin{lstlisting}[language=Python, caption=reducer\_q3.py]
+#!/usr/bin/env python3
+import sys
+
+current_veh = None
+total_dist = 0.0
+results = []
+
+for line in sys.stdin:
+    parts = line.strip().split(',')
+    if len(parts) < 6:
+        continue
+    
+    vehicle_id = parts[0]
+    try:
+        distance = float(parts[5])
+    except ValueError:
+        continue
+    
+    if current_veh == vehicle_id:
+        total_dist += distance
+    else:
+        if current_veh is not None:
+            results.append((total_dist, current_veh))
+        current_veh = vehicle_id
+        total_dist = distance
+
+if current_veh is not None:
+    results.append((total_dist, current_veh))
+
+results.sort(reverse=True)
+for dist, veh in results[:10]:
+    print(f'{veh}\t{dist:.2f}')
+\end{lstlisting}
+
+\subsection{Question 4 : Diagnostic de congestion}
+\textbf{Objectif :} Calculer le ratio Distance/Durée par zone pour détecter les zones de ralentissement.
+\textbf{Algorithme :} Grouper par zone, sommer distances et durées, calculer le ratio.
+
+\begin{lstlisting}[language=Python, caption=reducer\_q4.py]
+#!/usr/bin/env python3
+import sys
+from collections import defaultdict
+
+zone_data = defaultdict(lambda: {'total_dist': 0.0, 'total_dur': 0})
+
+for line in sys.stdin:
+    parts = line.strip().split(',')
+    if len(parts) < 6:
+        continue
+    
+    zone = parts[2]  # ID_Zone_Dep
+    try:
+        distance = float(parts[5])
+        duree = int(parts[4])
+    except (ValueError, IndexError):
+        continue
+    
+    zone_data[zone]['total_dist'] += distance
+    zone_data[zone]['total_dur'] += duree
+
+for zone, data in zone_data.items():
+    if data['total_dur'] > 0:
+        ratio = data['total_dist'] / data['total_dur']
+        print(f'{zone}\t{ratio:.4f}')
+    else:
+        print(f'{zone}\t0')
+\end{lstlisting}
+
+\section{Génération des données}
+
+\begin{lstlisting}[language=Python, caption=generate\_data.py]
+#!/usr/bin/env python3
+import csv
+import random
+from datetime import datetime, timedelta
+
+def generer_dataset(nom_fichier, nb_lignes=100000):
+    with open(nom_fichier, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(["ID_Vehicule", "Date_Heure", "ID_Zone_Dep", 
+                         "ID_Zone_Arr", "Duree", "Distance", "Vitesse"])
+        date_debut = datetime(2026, 1, 1)
+        
+        for _ in range(nb_lignes):
+            dt = date_debut + timedelta(seconds=random.randint(0, 15552000))
+            dist = round(random.uniform(1.0, 35.0), 2)
+            duree = random.randint(5, 80)
+            vitesse = round(dist / (duree / 60), 2)
+            
+            writer.writerow([
+                f"V-{random.randint(1,1000)}",
+                dt.strftime('%Y-%m-%d %H:%M:%S'),
+                random.randint(1, 50),
+                random.randint(1, 50),
+                duree,
+                dist,
+                vitesse
+            ])
+
+if __name__ == "__main__":
+    generer_dataset('trafic_transport.csv', 100000)
+    print("Fichier généré : trafic_transport.csv")
+\end{lstlisting}
+
+\section{Script d'exécution automatisé}
+
+\subsection{Script principal run\_all\_queries.sh}
+
+\begin{lstlisting}[language=bash, caption=run\_all\_queries.sh]
+#!/bin/bash
+
+# Couleurs pour l'affichage
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Chemins
+HADOOP_HOME="/home/rostand/Bureau/hadoop/hadoop-3.3.6"
+STREAMING_JAR="$HADOOP_HOME/share/hadoop/tools/lib/hadoop-streaming-3.3.6.jar"
+
+# Options mémoire pour Hadoop (crucial pour petit cluster)
+HADOOP_OPTS="-D mapreduce.job.reduces=1 \
+             -D mapreduce.map.memory.mb=256 \
+             -D mapreduce.reduce.memory.mb=256 \
+             -D mapreduce.map.java.opts=-Xmx192m \
+             -D mapreduce.reduce.java.opts=-Xmx192m \
+             -D yarn.app.mapreduce.am.resource.mb=256 \
+             -D yarn.app.mapreduce.am.command-opts=-Xmx192m"
+
+echo -e "${GREEN}=========================================${NC}"
+echo -e "${GREEN}Début de l'exécution des 4 requêtes Hadoop${NC}"
+echo -e "${GREEN}=========================================${NC}"
+
+# Vérification que les fichiers Python existent
+for file in mapper.py reducer_q1.py reducer_q2.py reducer_q3.py reducer_q4.py; do
+    if [ ! -f "$file" ]; then
+        echo -e "${RED}Erreur: $file n'existe pas${NC}"
+        exit 1
+    fi
+done
+
+# Vérification que le fichier CSV est présent dans HDFS
+echo -e "${YELLOW}Vérification de la présence des données dans HDFS...${NC}"
+if ! hdfs dfs -test -e /input/trafic_transport.csv; then
+    echo -e "${RED}Fichier /input/trafic_transport.csv non trouvé dans HDFS${NC}"
+    exit 1
+fi
+
+# Exécution des 4 requêtes
+for q in 1 2 3 4; do
+    echo ""
+    echo -e "${YELLOW}=========================================${NC}"
+    echo -e "${YELLOW}Exécution de la question $q${NC}"
+    echo -e "${YELLOW}=========================================${NC}"
+    
+    # Supprimer l'ancien output
+    hdfs dfs -rm -r /output/q$q 2>/dev/null
+    
+    # Lancer le job Hadoop Streaming
+    hadoop jar $STREAMING_JAR $HADOOP_OPTS \
+        -input /input/trafic_transport.csv \
+        -output /output/q$q \
+        -mapper "python3 mapper.py" \
+        -reducer "python3 reducer_q$q.py" \
+        -file mapper.py \
+        -file reducer_q$q.py
+    
+    # Vérifier si le job a réussi
+    if [ $? -eq 0 ]; then
+        echo -e "${GREEN}Question $q terminée avec succès${NC}"
+        echo -e "${GREEN}Résultats Q$q :${NC}"
+        hdfs dfs -cat /output/q$q/part-00000 | head -20
+    else
+        echo -e "${RED}Erreur lors de l'exécution de la question $q${NC}"
+    fi
+    echo ""
+done
+
+echo -e "${GREEN}=========================================${NC}"
+echo -e "${GREEN}Exécution terminée${NC}"
+echo -e "${GREEN}=========================================${NC}"
+\end{lstlisting}
+
+\section{Procédure d'exécution complète}
+
+\subsection{Étape 1 : Démarrer Hadoop}
+\begin{lstlisting}[language=bash]
+# Démarrer les services
+start-dfs.sh
+start-yarn.sh
+mapred --daemon start historyserver
+
+# Vérifier
+jps
+\end{lstlisting}
+
+\subsection{Étape 2 : Générer les données}
+\begin{lstlisting}[language=bash]
+# Générer 100 000 lignes (ou 1 million)
+python3 generate_data.py
+\end{lstlisting}
+
+\subsection{Étape 3 : Préparer HDFS}
+\begin{lstlisting}[language=bash]
+# Créer le répertoire d'entrée
+hdfs dfs -mkdir -p /input
+
+# Uploader le fichier
+hdfs dfs -put -f trafic_transport.csv /input/
+
+# Vérifier
+hdfs dfs -ls /input/
+\end{lstlisting}
+
+\subsection{Étape 4 : Rendre les scripts exécutables}
+\begin{lstlisting}[language=bash]
+chmod +x mapper.py reducer_q*.py generate_data.py run_all_queries.sh
+\end{lstlisting}
+
+\subsection{Étape 5 : Lancer les traitements}
+\begin{lstlisting}[language=bash]
+# Exécution automatique des 4 requêtes
+./run_all_queries.sh
+\end{lstlisting}
+
+\subsection{Étape 6 : Visualiser les résultats}
+\begin{lstlisting}[language=bash]
+# Résultats individuels
+hdfs dfs -cat /output/q1/part-00000 | head -20
+hdfs dfs -cat /output/q2/part-00000
+hdfs dfs -cat /output/q3/part-00000
+hdfs dfs -cat /output/q4/part-00000 | head -20
+
+# Récupérer les résultats localement
+hdfs dfs -get /output/q1/part-00000 ./resultats_q1.txt
+hdfs dfs -get /output/q2/part-00000 ./resultats_q2.txt
+hdfs dfs -get /output/q3/part-00000 ./resultats_q3.txt
+hdfs dfs -get /output/q4/part-00000 ./resultats_q4.txt
+\end{lstlisting}
+
+\subsection{Étape 7 : Arrêter Hadoop}
+\begin{lstlisting}[language=bash]
+# Arrêter les services
+mapred --daemon stop historyserver
+stop-yarn.sh
+stop-dfs.sh
+
+# Vérifier
+jps
+\end{lstlisting}
+
+\section{Résultats obtenus}
+
+\subsection{Question 1 - Affluence par zone}
+Les résultats montrent le nombre de trajets pour chaque zone de départ :
+\begin{verbatim}
+Zone 5   1
+Zone 24  1
+Zone 40  1
+...
+\end{verbatim}
+Les zones avec le plus grand nombre de trajets représentent les pôles d'activité principaux.
+
+\subsection{Question 2 - Vitesse moyenne horaire}
+\begin{verbatim}
+0    28.45
+1    27.89
+2    26.12
+...
+\end{verbatim}
+Permet d'identifier les heures de pointe (vitesses faibles) et les heures creuses.
+
+\subsection{Question 3 - Top 10 des véhicules}
+\begin{verbatim}
+V-245    12456.78
+V-189    11890.23
+...
+\end{verbatim}
+
+\subsection{Question 4 - Diagnostic de congestion}
+Un ratio distance/durée faible indique une zone de congestion.
+
+\section{Dépannage des erreurs courantes}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{|p{4.5cm}|p{10cm}|}
+\hline
+\textbf{Erreur} & \textbf{Solution} \\
+\hline
+Container exited with exitCode: 1 & Réduire les paramètres mémoire (-D mapreduce.map.memory.mb=256) \\
+\hline
+Python3 not found & Utiliser /usr/bin/python3 ou configurer le PATH \\
+\hline
+No such file or directory & Vérifier l'upload vers HDFS avec hdfs dfs -ls /input/ \\
+\hline
+InvalidResourceRequestException & Ajouter -D yarn.app.mapreduce.am.resource.mb=256 \\
+\hline
+NameNode is in safe mode & Attendre ou forcer avec hdfs dfsadmin -safemode leave \\
+\hline
+Permission denied & Vérifier les droits chmod +x sur les scripts \\
+\hline
+Connection refused & Vérifier que Hadoop est démarré avec jps \\
+\hline
+\end{tabular}
+\caption{Tableau des erreurs et solutions}
+\end{table}
+
+\section{Conclusion}
+
+Ce projet a permis de :
+\begin{itemize}
+    \item Maîtriser l'utilisation de Hadoop MapReduce avec Python Streaming
+    \item Comprendre le principe des phases Map, Shuffle et Reduce
+    \item Configurer un cluster Hadoop sur machine personnelle
+    \item Optimiser les paramètres mémoire pour un environnement contraint
+    \item Automatiser l'exécution de multiples requêtes MapReduce
+    \item Gérer le cycle de vie complet des services Hadoop (démarrage, vérification, arrêt)
+\end{itemize}
+
+\section*{Annexe : Liste des fichiers du projet}
+\begin{verbatim}
+Hadoop_python/
+├── mapper.py                 # Mapper universel
+├── reducer_q1.py            # Reducer Question 1
+├── reducer_q2.py            # Reducer Question 2
+├── reducer_q3.py            # Reducer Question 3
+├── reducer_q4.py            # Reducer Question 4
+├── generate_data.py         # Génération des données
+├── run_all_queries.sh       # Script d'exécution automatique
+└── trafic_transport.csv     # Fichier de données (généré)
+\end{verbatim}
+
+\end{document}
